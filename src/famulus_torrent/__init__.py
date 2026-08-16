@@ -12,7 +12,6 @@ from famulus.plugins import BasePlugin, spec
 
 from .client import (
     _SEEDING_STATES,
-    cookie_fingerprint,
     fetch_tl,
     human_bytes,
     human_duration,
@@ -203,17 +202,8 @@ class TorrentPlugin(BasePlugin):
                            "description": "optional TL username, to target the profile page"}},
              ["cookie"]),
     ]
-    gated = {"tl_set_cookie"}
-
-    def describe(self, tool: str, args: dict) -> str:
-        if tool == "tl_set_cookie":
-            raw = str(args.get("cookie", "")).strip()
-            tail = f"…{raw[-6:]}" if len(raw) > 6 else "(empty)"
-            return ("Store a new TorrentLeech session cookie "
-                    f"(ending {tail}, {len(raw)} chars); currently stored: "
-                    f"{cookie_fingerprint()}. It replaces the saved credential "
-                    "and is validated against torrentleech.org first.")
-        return f"{tool} {args}"
+    # Not gated: the owner pasting their own cookie shouldn't need a second
+    # confirmation, and a bad/rejected cookie is never saved anyway.
 
     def execute(self, tool: str, args: dict) -> object:
         if tool == "qbt_stats":
