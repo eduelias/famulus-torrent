@@ -185,32 +185,60 @@ def _interpret_tl(body: str, final_url: str, source: str) -> dict:
     bonus = grab("Seed\\s*Bonus") or grab("TL\\s*Points")
     stats_found = any([ratio, up, down])
 
+    # a small, cookie-free diagnostic so a parse miss can be calibrated from
+    # logs without ever handling the credential.
+    ctx = re.search(r".{0,60}ratio.{0,80}", low, re.IGNORECASE)
+    diag = {"has_logout": has_logout, "has_password_field": has_password_field,
+            "len": len(body), "ratio_context": re.sub(r"\s+", " ", ctx.group(0)) if ctx else None}
+
     # authenticated iff a real logged-in marker is present; a page still showing
     # the login form is logged-out no matter what else it contains.
     authenticated = has_logout or (stats_found and not has_password_field)
     if not authenticated:
         return {"ok": False, "authenticated": False,
-                "reason": "cookie rejected / session expired (still seeing the login page)"}
+                "reason": "cookie rejected / session expired (still seeing the login page)",
+                "diag": diag}
     if not stats_found:
         return {"ok": False, "authenticated": True,
                 "reason": "logged in, but could not parse the stats off the page",
-                "snippet": re.sub(r"\s+", " ", body)[:400]}
+                "snippet": re.sub(r"\s+", " ", body)[:400], "diag": diag}
     return {"ok": True, "authenticated": True, "ratio": ratio, "uploaded": up,
             "downloaded": down, "seedbonus": bonus, "source": source}
 
 
 def fetch_tl(cookie: str, username: str = "") -> dict:
-    """Fetch the TL profile/home with a cookie and classify it (see _interpret_tl)."""
+    """Fetch a TL page with the cookie and classify it (see _interpret_tl).
+
+    Tries the homepage first — its logged-in navbar carries the ratio and a
+    logout link and doesn't depend on guessing a profile URL — then, only if
+    that's logged-in-but-unparseable and a username is known, the profile page.
+    Non-200 responses (TL 500s on some profile URLs) are reported, not parsed.
+    """
     if not cookie:
         return {"ok": False, "authenticated": False, "reason": "no cookie stored"}
-    url = f"{TL_BASE}/profile/{username}/index" if username else f"{TL_BASE}/"
-    try:
-        r = httpx.get(url, timeout=25, follow_redirects=True,
-                      headers={"Cookie": cookie,
-                               "User-Agent": "Mozilla/5.0 (famulus)"})
-    except Exception as e:
-        return {"ok": False, "authenticated": False, "reason": f"request failed: {e}"}
-    return _interpret_tl(r.text, str(r.url), url)
+    candidates = [f"{TL_BASE}/"]
+    if username:
+        candidates.append(f"{TL_BASE}/profile/{username}/index")
+    headers = {"Cookie": cookie, "User-Agent": "Mozilla/5.0 (famulus)",
+               "Accept": "text/html,application/xhtml+xml"}
+    last: dict = {"ok": False, "authenticated": False, "reason": "no TL response"}
+    for url in candidates:
+        try:
+            r = httpx.get(url, timeout=25, follow_redirects=True, headers=headers)
+        except Exception as e:
+            last = {"ok": False, "authenticated": False, "reason": f"request failed: {e}"}
+            continue
+        if r.status_code != 200:
+            last = {"ok": False, "authenticated": False,
+                    "reason": f"TL returned HTTP {r.status_code} for {url}"}
+            continue
+        res = _interpret_tl(r.text, str(r.url), url)
+        if res.get("ok"):
+            return res           # parsed stats — done
+        last = res
+        if res.get("authenticated") and not username:
+            return res           # logged in but unparseable, nothing better to try
+    return last
 
 
 def tl_account() -> dict:

@@ -191,12 +191,34 @@ def test_interpret_logged_in_profile_parses_stats():
     assert r["uploaded"].startswith("12.5")
 
 
+def _fake_resp(text, url, status=200):
+    return type("R", (), {"text": text, "url": url, "status_code": status})()
+
+
 def test_set_cookie_rejects_when_only_login_form(monkeypatch, tmp_path):
     """End-to-end guard for the live bug: a bad cookie that lands on the login
     home must be rejected and not saved."""
     _tmp_cookie(monkeypatch, tmp_path)
-    monkeypatch.setattr(client.httpx, "get", lambda *a, **k: type(
-        "R", (), {"text": _LOGGED_OUT_HOME, "url": "https://www.torrentleech.org/"})())
+    monkeypatch.setattr(client.httpx, "get", lambda *a, **k: _fake_resp(
+        _LOGGED_OUT_HOME, "https://www.torrentleech.org/"))
     r = ft.set_tl_cookie("tluid=bogus")
     assert r["saved"] is False
     assert not (tmp_path / "tl_cookie.json").exists()
+
+
+def test_fetch_tl_non_200_is_reported_not_parsed(monkeypatch):
+    """The real failure: TL 500'd on the profile URL and we must not treat the
+    error page as a login page — just report the HTTP status."""
+    monkeypatch.setattr(client.httpx, "get", lambda *a, **k: _fake_resp(
+        "<html>server error</html>", "https://www.torrentleech.org/", status=500))
+    r = client.fetch_tl("tluid=whatever")
+    assert r["ok"] is False and r["authenticated"] is False
+    assert "HTTP 500" in r["reason"]
+
+
+def test_fetch_tl_homepage_navbar_authenticates(monkeypatch):
+    """A logged-in homepage with a navbar ratio + logout link should parse."""
+    monkeypatch.setattr(client.httpx, "get", lambda *a, **k: _fake_resp(
+        _LOGGED_IN_PROFILE, "https://www.torrentleech.org/"))
+    r = client.fetch_tl("tluid=good")
+    assert r["ok"] is True and r["ratio"] == "1.234"

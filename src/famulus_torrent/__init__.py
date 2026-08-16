@@ -6,6 +6,8 @@ credentials when famulus's subnet is whitelisted); the TorrentLeech *account*
 ratio is scraped from the site with a session cookie, since the client only
 knows about torrents it currently holds.
 """
+import logging
+
 from famulus.plugins import BasePlugin, spec
 
 from .client import (
@@ -143,6 +145,11 @@ def set_tl_cookie(cookie: str, username: str = "") -> dict:
         raise ValueError("empty cookie — paste the raw Cookie header from a "
                          "logged-in torrentleech.org tab")
     probe = fetch_tl(cookie, username)
+    # log the outcome + a cookie-free diagnostic (never the cookie itself)
+    logging.getLogger("famulus.torrent").info(
+        "tl_set_cookie probe: ok=%s auth=%s reason=%s diag=%s",
+        probe.get("ok"), probe.get("authenticated"), probe.get("reason"),
+        probe.get("diag"))
     if probe.get("ok"):
         save_cookie(cookie, username)
         return {"saved": True, "validated": True,
