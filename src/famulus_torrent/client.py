@@ -222,7 +222,7 @@ def _interpret_tl(body: str, final_url: str, source: str) -> dict:
                 "reason": "logged in, but could not parse the stats off the page",
                 "snippet": re.sub(r"\s+", " ", body)[:400], "diag": diag}
     return {"ok": True, "authenticated": True, "ratio": ratio, "uploaded": up,
-            "downloaded": down, "seedbonus": bonus, "source": source}
+            "downloaded": down, "seedbonus": bonus, "source": source, "diag": diag}
 
 
 def fetch_tl(cookie: str, username: str = "") -> dict:

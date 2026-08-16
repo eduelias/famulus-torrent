@@ -113,6 +113,9 @@ def tl_ratio() -> dict:
     """
     acct = tl_account()
     if acct.get("ok"):
+        if not (acct.get("uploaded") and acct.get("downloaded")):
+            logging.getLogger("famulus.torrent").info(
+                "tl_ratio parse gap (up/down/bonus): diag=%s", acct.get("diag"))
         return {
             "source": "torrentleech.org (account)",
             "ratio": acct.get("ratio"),
