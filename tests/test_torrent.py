@@ -216,6 +216,14 @@ def test_fetch_tl_non_200_is_reported_not_parsed(monkeypatch):
     assert "HTTP 500" in r["reason"]
 
 
+def test_clean_cookie_strips_label_quotes_and_newlines():
+    assert client.clean_cookie("tluid=abc; tlpass=xyz") == "tluid=abc; tlpass=xyz"
+    assert client.clean_cookie("Cookie: tluid=abc; tlpass=xyz") == "tluid=abc; tlpass=xyz"
+    assert client.clean_cookie('"tluid=abc; tlpass=xyz"') == "tluid=abc; tlpass=xyz"
+    assert client.clean_cookie("  tluid=abc;\n  tlpass=xyz \n") == "tluid=abc; tlpass=xyz"
+    assert client.clean_cookie("COOKIE:tluid=abc") == "tluid=abc"
+
+
 def test_fetch_tl_homepage_navbar_authenticates(monkeypatch):
     """A logged-in homepage with a navbar ratio + logout link should parse."""
     monkeypatch.setattr(client.httpx, "get", lambda *a, **k: _fake_resp(

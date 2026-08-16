@@ -12,6 +12,7 @@ from famulus.plugins import BasePlugin, spec
 
 from .client import (
     _SEEDING_STATES,
+    clean_cookie,
     fetch_tl,
     human_bytes,
     human_duration,
@@ -139,14 +140,17 @@ def set_tl_cookie(cookie: str, username: str = "") -> dict:
     disable tl_ratio). A cookie that logs in but whose page we can't fully
     parse IS saved (it's valid; the markup is just unexpected).
     """
-    cookie = (cookie or "").strip()
+    raw_len = len((cookie or "").strip())
+    cookie = clean_cookie(cookie)
     if not cookie:
         raise ValueError("empty cookie — paste the raw Cookie header from a "
                          "logged-in torrentleech.org tab")
     probe = fetch_tl(cookie, username)
-    # log the outcome + a cookie-free diagnostic (never the cookie itself)
+    # log the outcome + a cookie-free diagnostic (never the cookie value itself)
     logging.getLogger("famulus.torrent").info(
-        "tl_set_cookie probe: ok=%s auth=%s reason=%s diag=%s",
+        "tl_set_cookie probe: raw_len=%s clean_len=%s names=%s ok=%s auth=%s reason=%s diag=%s",
+        raw_len, len(cookie),
+        sorted({p.split("=", 1)[0].strip() for p in cookie.split(";") if "=" in p}),
         probe.get("ok"), probe.get("authenticated"), probe.get("reason"),
         probe.get("diag"))
     if probe.get("ok"):

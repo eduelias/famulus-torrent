@@ -122,6 +122,20 @@ def is_torrentleech(t: dict) -> bool:
 
 # --- TorrentLeech cookie persistence ----------------------------------------
 
+def clean_cookie(raw: str) -> str:
+    """Normalise a pasted cookie into a bare Cookie-header value.
+
+    People paste the whole devtools line — 'Cookie: tluid=…; tlpass=…', often
+    wrapped in quotes or with stray newlines. TL then reads it as logged-out.
+    Strip a leading 'cookie:' label, surrounding quotes, and fold whitespace/
+    newlines into single spaces.
+    """
+    c = (raw or "").strip().strip('"').strip("'").strip()
+    c = re.sub(r"^cookie\s*:\s*", "", c, flags=re.IGNORECASE)
+    c = re.sub(r"\s*[\r\n]+\s*", " ", c).strip()
+    return c
+
+
 def load_cookie() -> tuple[str, str]:
     """(cookie, username). The runtime-set file wins; otherwise the env seed."""
     try:
