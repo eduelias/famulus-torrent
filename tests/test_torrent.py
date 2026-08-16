@@ -166,11 +166,18 @@ _LOGGED_OUT_HOME = """
   <div>Welcome to TorrentLeech</div></body></html>
 """
 
+# TL's real markup: stats in title="…" menu divs, up/down inside a span, TL
+# points in .total-TL-points, and the login name in a /profile/<name> link.
 _LOGGED_IN_PROFILE = """
 <html><body><a href="/user/account/logout/">Logout</a>
-  <span>Ratio</span>: <span>1.234</span>
-  <span>Uploaded</span>: 12.5 TiB <span>Downloaded</span>: 4.0 TiB
-  <span>Seed Bonus</span>: 88,000</body></html>
+  <a href="/profile/neo/index">neo</a>
+  <div title="Ratio" class="div-menu-item"> <i class="fa fa-percent"></i> 1.234 </div>
+  <div title="Buffer" class="div-menu-item"> <i class="fa fa-refresh"></i> 2.5 GB </div>
+  <div title="Uploaded (Seeding)" class="div-menu-item"> <i class="fa"></i>
+      <span class="link" onclick="x">12.5 GB</span></div>
+  <div title="Downloaded (Leeching)" class="div-menu-item"> <i class="fa"></i>
+      <span class="link" onclick="y">4.0 GB</span></div>
+  <span class="total-TL-points">88,000</span></body></html>
 """
 
 
@@ -188,7 +195,22 @@ def test_interpret_logged_in_profile_parses_stats():
     r = client._interpret_tl(_LOGGED_IN_PROFILE, "https://www.torrentleech.org/profile/neo/index", "src")
     assert r["ok"] is True and r["authenticated"] is True
     assert r["ratio"] == "1.234"
-    assert r["uploaded"].startswith("12.5")
+    assert r["uploaded"] == "12.5 GB"
+    assert r["downloaded"] == "4.0 GB"
+    assert r["seedbonus"] == "88,000"
+    assert r["buffer"] == "2.5 GB"
+
+
+def test_derive_username_from_profile_link():
+    assert client._derive_username(_LOGGED_IN_PROFILE) == "neo"
+    assert client._derive_username("<html>no link</html>") == ""
+
+
+def test_parse_stats_ignores_uploader_menu_link():
+    # regression: the word 'Uploader' in a menu must not be read as 'Uploaded'
+    body = '<a href="/staff/list#Uploader">Staff</a><div title="Ratio"> <i></i> 0.5 </div>'
+    s = client._parse_stats(body)
+    assert s["uploaded"] is None and s["ratio"] == "0.5"
 
 
 def _fake_resp(text, url, status=200):

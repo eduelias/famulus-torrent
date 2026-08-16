@@ -116,13 +116,15 @@ def tl_ratio() -> dict:
         if not (acct.get("uploaded") and acct.get("downloaded")):
             logging.getLogger("famulus.torrent").info(
                 "tl_ratio parse gap (up/down/bonus): diag=%s", acct.get("diag"))
-        return {
+        out = {
             "source": "torrentleech.org (account)",
             "ratio": acct.get("ratio"),
             "uploaded": acct.get("uploaded"),
             "downloaded": acct.get("downloaded"),
-            "seedbonus": acct.get("seedbonus"),
+            "tl_points": acct.get("seedbonus"),
+            "buffer": acct.get("buffer"),
         }
+        return {k: v for k, v in out.items() if v is not None}
     fallback = qbt_seeding("torrentleech", limit=1)
     return {
         "source": "qBittorrent (client-side estimate)",
@@ -157,13 +159,14 @@ def set_tl_cookie(cookie: str, username: str = "") -> dict:
         probe.get("ok"), probe.get("authenticated"), probe.get("reason"),
         probe.get("diag"))
     if probe.get("ok"):
-        save_cookie(cookie, username)
+        # persist the resolved login name so later reads go straight to the profile
+        save_cookie(cookie, probe.get("username") or username)
         return {"saved": True, "validated": True,
                 "ratio": probe.get("ratio"), "uploaded": probe.get("uploaded"),
-                "downloaded": probe.get("downloaded"), "seedbonus": probe.get("seedbonus"),
+                "downloaded": probe.get("downloaded"), "tl_points": probe.get("seedbonus"),
                 "message": f"TorrentLeech cookie saved and working — ratio {probe.get('ratio')}."}
     if probe.get("authenticated"):
-        save_cookie(cookie, username)
+        save_cookie(cookie, probe.get("username") or username)
         return {"saved": True, "validated": "partial", "reason": probe.get("reason"),
                 "message": "Cookie saved — you're logged in, but I couldn't read "
                            "the ratio off the page yet."}
@@ -206,7 +209,8 @@ class TorrentPlugin(BasePlugin):
                          "description": "the raw Cookie header from a logged-in "
                                         "torrentleech.org browser tab"},
               "username": {"type": "string",
-                           "description": "optional TL username, to target the profile page"}},
+                           "description": "optional; the TL login name is auto-detected, "
+                                          "so this is rarely needed"}},
              ["cookie"]),
     ]
     # Not gated: the owner pasting their own cookie shouldn't need a second

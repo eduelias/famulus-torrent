@@ -166,16 +166,50 @@ def cookie_fingerprint() -> str:
 
 # --- TorrentLeech account ratio (site scrape) -------------------------------
 
+def _parse_stats(body: str) -> dict:
+    """Pull the stats off TL's navbar / profile markup (whitespace-folded).
+
+    TL renders each stat as `<div title="Ratio" ...> <i icon></i> VALUE </div>`,
+    with Uploaded/Downloaded values inside a `<span class="link">`, and TL points
+    in `<span class="total-TL-points">`. Uploaded/Downloaded only appear on the
+    profile page; Ratio and Buffer are on every logged-in page.
+    """
+    b = re.sub(r"\s+", " ", body)
+
+    def nav_num(title: str) -> str | None:
+        # `title="Ratio" ...> <i ...></i> 0.498 </div>`
+        m = re.search(r'title="' + title + r'"[^>]*>\s*<i[^>]*>\s*</i>\s*'
+                      r'([0-9][0-9.,]*\s*(?:[KMGTP]i?B)?)', b)
+        return m.group(1).strip() if m else None
+
+    def nav_span(title: str) -> str | None:
+        # `title="Uploaded (Seeding)" ...> <i></i> <span ...>81.57 GB</span>`
+        m = re.search(r'title="' + title + r'[^"]*"[^>]*>.*?<span[^>]*>([^<]+)</span>', b)
+        return m.group(1).strip() if m else None
+
+    pts = re.search(r'class="total-TL-points">\s*([^<]+?)\s*</span>', b)
+    return {"ratio": nav_num("Ratio"),
+            "uploaded": nav_span("Uploaded"),
+            "downloaded": nav_span("Downloaded"),
+            "seedbonus": pts.group(1).strip() if pts else None,
+            "buffer": nav_num("Buffer")}
+
+
+def _derive_username(body: str) -> str:
+    """TL profile URLs key on the login name — read it off a /profile/<name> link."""
+    m = re.search(r"/profile/([A-Za-z0-9_.-]+)", body)
+    return m.group(1) if m else ""
+
+
 def _interpret_tl(body: str, final_url: str, source: str) -> dict:
     """Classify a fetched TL page: authenticated? parseable stats?
 
-    Pure (no I/O) so the auth heuristic is unit-tested against synthetic HTML.
+    Pure (no I/O) so it can be unit-tested against synthetic HTML.
 
     Detecting "logged in" is the subtle part: TL does NOT redirect a logged-out
     request — it serves the homepage *with a login form* (HTTP 200). So the
-    signal is a logged-in marker (a /user/account/logout link, or the user's
-    stat bar) and the ABSENCE of a password field, not the absence of a
-    redirect.
+    signal is a logged-in marker (a /user/account/logout link, or a parsed stat
+    bar) and the ABSENCE of a password field, not the absence of a redirect.
     """
     low = body.lower()
     if "/user/account/login" in final_url:
@@ -186,29 +220,11 @@ def _interpret_tl(body: str, final_url: str, source: str) -> dict:
     has_password_field = ('type="password"' in low or "type='password'" in low
                           or 'name="password"' in low)
 
-    def grab(label: str) -> str | None:
-        # label, then (through up to 160 chars of markup/whitespace) the next
-        # number, optionally a byte-size unit. Wide window because the value
-        # often sits several tags away from its label/icon.
-        m = re.search(label + r"[^0-9]{0,160}?([0-9][0-9.,]*\s*(?:[KMGTP]i?B)?)",
-                      body, re.IGNORECASE | re.DOTALL)
-        return m.group(1).strip() if m else None
-
-    ratio = grab("Ratio")
-    up = grab("Upload(?:ed)?")
-    down = grab("Download(?:ed)?")
-    bonus = grab("Seed\\s*Bonus") or grab("TL\\s*Points")
-    stats_found = any([ratio, up, down])
-
-    # a small, cookie-free diagnostic so a parse miss can be calibrated from
-    # logs without ever handling the credential. Captures the raw markup around
-    # each label so the parser can be tuned to TL's real navbar.
-    def ctx(term: str) -> str | None:
-        m = re.search(r".{0,30}" + term + r".{0,110}", body, re.IGNORECASE | re.DOTALL)
-        return re.sub(r"\s+", " ", m.group(0)) if m else None
+    stats = _parse_stats(body)
+    stats_found = any([stats["ratio"], stats["uploaded"], stats["downloaded"]])
 
     diag = {"has_logout": has_logout, "has_password_field": has_password_field,
-            "len": len(body), "ratio_ctx": ctx("ratio"), "up_ctx": ctx("upload")}
+            "len": len(body), "stats": stats}
 
     # authenticated iff a real logged-in marker is present; a page still showing
     # the login form is logged-out no matter what else it contains.
@@ -221,48 +237,49 @@ def _interpret_tl(body: str, final_url: str, source: str) -> dict:
         return {"ok": False, "authenticated": True,
                 "reason": "logged in, but could not parse the stats off the page",
                 "snippet": re.sub(r"\s+", " ", body)[:400], "diag": diag}
-    return {"ok": True, "authenticated": True, "ratio": ratio, "uploaded": up,
-            "downloaded": down, "seedbonus": bonus, "source": source, "diag": diag}
+    return {"ok": True, "authenticated": True, "source": source, "diag": diag, **stats}
+
+
+def _get_tl(cookie: str, url: str) -> httpx.Response:
+    return httpx.get(url, timeout=25, follow_redirects=True,
+                     headers={"Cookie": cookie, "User-Agent": "Mozilla/5.0 (famulus)",
+                              "Accept": "text/html,application/xhtml+xml"})
 
 
 def fetch_tl(cookie: str, username: str = "") -> dict:
-    """Fetch a TL page with the cookie and classify it (see _interpret_tl).
+    """Authenticate on the homepage, then enrich from the profile page.
 
-    Tries the homepage first — its logged-in navbar carries the ratio and a
-    logout link, no profile-URL guessing — then a profile page only if a real
-    (non-numeric) username is given. Keeps the BEST result: a fully-parsed page
-    beats a logged-in-but-unparseable one, which beats an HTTP error — so a
-    profile 500 can never override an authenticated homepage. TL profile paths
-    use the login name, not the numeric id, so a numeric "username" is ignored.
+    The homepage confirms the cookie (logout link) and reveals the login name
+    via its own /profile/<name> link; the profile page then yields the full
+    uploaded/downloaded/points. A numeric "username" is ignored — TL profiles
+    key on the login name, so we derive it rather than trust a passed id.
     """
     if not cookie:
         return {"ok": False, "authenticated": False, "reason": "no cookie stored"}
-    candidates = [f"{TL_BASE}/"]
-    if username and not username.isdigit():
-        candidates.append(f"{TL_BASE}/profile/{username}/index")
-    headers = {"Cookie": cookie, "User-Agent": "Mozilla/5.0 (famulus)",
-               "Accept": "text/html,application/xhtml+xml"}
+    try:
+        r = _get_tl(cookie, f"{TL_BASE}/")
+    except Exception as e:
+        return {"ok": False, "authenticated": False, "reason": f"request failed: {e}"}
+    if r.status_code != 200:
+        return {"ok": False, "authenticated": False,
+                "reason": f"TL returned HTTP {r.status_code} for the homepage"}
+    home = _interpret_tl(r.text, str(r.url), f"{TL_BASE}/")
+    if not home.get("authenticated"):
+        return home                       # cookie rejected / expired
 
-    def score(res: dict) -> int:
-        return 2 if res.get("ok") else (1 if res.get("authenticated") else 0)
-
-    best: dict = {"ok": False, "authenticated": False, "reason": "no TL response"}
-    best_score = -1
-    for url in candidates:
+    uname = username if (username and not username.isdigit()) else _derive_username(r.text)
+    if uname:
         try:
-            r = httpx.get(url, timeout=25, follow_redirects=True, headers=headers)
-            if r.status_code != 200:
-                cand = {"ok": False, "authenticated": False,
-                        "reason": f"TL returned HTTP {r.status_code} for {url}"}
-            else:
-                cand = _interpret_tl(r.text, str(r.url), url)
-        except Exception as e:
-            cand = {"ok": False, "authenticated": False, "reason": f"request failed: {e}"}
-        if cand.get("ok"):
-            return cand
-        if score(cand) > best_score:
-            best, best_score = cand, score(cand)
-    return best
+            pr = _get_tl(cookie, f"{TL_BASE}/profile/{uname}/index")
+            if pr.status_code == 200:
+                prof = _interpret_tl(pr.text, str(pr.url), f"{TL_BASE}/profile/{uname}/index")
+                if prof.get("ok"):
+                    prof["username"] = uname
+                    return prof           # full stats
+        except Exception:
+            pass                          # fall back to the homepage result
+    home["username"] = uname
+    return home
 
 
 def tl_account() -> dict:
