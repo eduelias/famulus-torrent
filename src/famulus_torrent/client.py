@@ -187,9 +187,10 @@ def _interpret_tl(body: str, final_url: str, source: str) -> dict:
                           or 'name="password"' in low)
 
     def grab(label: str) -> str | None:
-        # e.g. "Ratio</span> ... 1.234" or "Ratio: 1.234" — lenient: label then
-        # the next number/size on the page.
-        m = re.search(label + r"\s*[:<][^0-9]{0,40}?([0-9][0-9.,]*\s*(?:[KMGTP]i?B)?)",
+        # label, then (through up to 160 chars of markup/whitespace) the next
+        # number, optionally a byte-size unit. Wide window because the value
+        # often sits several tags away from its label/icon.
+        m = re.search(label + r"[^0-9]{0,160}?([0-9][0-9.,]*\s*(?:[KMGTP]i?B)?)",
                       body, re.IGNORECASE | re.DOTALL)
         return m.group(1).strip() if m else None
 
@@ -200,10 +201,14 @@ def _interpret_tl(body: str, final_url: str, source: str) -> dict:
     stats_found = any([ratio, up, down])
 
     # a small, cookie-free diagnostic so a parse miss can be calibrated from
-    # logs without ever handling the credential.
-    ctx = re.search(r".{0,60}ratio.{0,80}", low, re.IGNORECASE)
+    # logs without ever handling the credential. Captures the raw markup around
+    # each label so the parser can be tuned to TL's real navbar.
+    def ctx(term: str) -> str | None:
+        m = re.search(r".{0,30}" + term + r".{0,110}", body, re.IGNORECASE | re.DOTALL)
+        return re.sub(r"\s+", " ", m.group(0)) if m else None
+
     diag = {"has_logout": has_logout, "has_password_field": has_password_field,
-            "len": len(body), "ratio_context": re.sub(r"\s+", " ", ctx.group(0)) if ctx else None}
+            "len": len(body), "ratio_ctx": ctx("ratio"), "up_ctx": ctx("upload")}
 
     # authenticated iff a real logged-in marker is present; a page still showing
     # the login form is logged-out no matter what else it contains.
@@ -224,35 +229,40 @@ def fetch_tl(cookie: str, username: str = "") -> dict:
     """Fetch a TL page with the cookie and classify it (see _interpret_tl).
 
     Tries the homepage first — its logged-in navbar carries the ratio and a
-    logout link and doesn't depend on guessing a profile URL — then, only if
-    that's logged-in-but-unparseable and a username is known, the profile page.
-    Non-200 responses (TL 500s on some profile URLs) are reported, not parsed.
+    logout link, no profile-URL guessing — then a profile page only if a real
+    (non-numeric) username is given. Keeps the BEST result: a fully-parsed page
+    beats a logged-in-but-unparseable one, which beats an HTTP error — so a
+    profile 500 can never override an authenticated homepage. TL profile paths
+    use the login name, not the numeric id, so a numeric "username" is ignored.
     """
     if not cookie:
         return {"ok": False, "authenticated": False, "reason": "no cookie stored"}
     candidates = [f"{TL_BASE}/"]
-    if username:
+    if username and not username.isdigit():
         candidates.append(f"{TL_BASE}/profile/{username}/index")
     headers = {"Cookie": cookie, "User-Agent": "Mozilla/5.0 (famulus)",
                "Accept": "text/html,application/xhtml+xml"}
-    last: dict = {"ok": False, "authenticated": False, "reason": "no TL response"}
+
+    def score(res: dict) -> int:
+        return 2 if res.get("ok") else (1 if res.get("authenticated") else 0)
+
+    best: dict = {"ok": False, "authenticated": False, "reason": "no TL response"}
+    best_score = -1
     for url in candidates:
         try:
             r = httpx.get(url, timeout=25, follow_redirects=True, headers=headers)
+            if r.status_code != 200:
+                cand = {"ok": False, "authenticated": False,
+                        "reason": f"TL returned HTTP {r.status_code} for {url}"}
+            else:
+                cand = _interpret_tl(r.text, str(r.url), url)
         except Exception as e:
-            last = {"ok": False, "authenticated": False, "reason": f"request failed: {e}"}
-            continue
-        if r.status_code != 200:
-            last = {"ok": False, "authenticated": False,
-                    "reason": f"TL returned HTTP {r.status_code} for {url}"}
-            continue
-        res = _interpret_tl(r.text, str(r.url), url)
-        if res.get("ok"):
-            return res           # parsed stats — done
-        last = res
-        if res.get("authenticated") and not username:
-            return res           # logged in but unparseable, nothing better to try
-    return last
+            cand = {"ok": False, "authenticated": False, "reason": f"request failed: {e}"}
+        if cand.get("ok"):
+            return cand
+        if score(cand) > best_score:
+            best, best_score = cand, score(cand)
+    return best
 
 
 def tl_account() -> dict:
