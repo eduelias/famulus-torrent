@@ -10,10 +10,13 @@ from famulus.plugins import BasePlugin, spec
 
 from .client import (
     _SEEDING_STATES,
+    cookie_fingerprint,
+    fetch_tl,
     human_bytes,
     human_duration,
     is_torrentleech,
     maindata,
+    save_cookie,
     tl_account,
     torrents,
     tracker_host,
@@ -128,6 +131,35 @@ def tl_ratio() -> dict:
     }
 
 
+def set_tl_cookie(cookie: str, username: str = "") -> dict:
+    """Store a TorrentLeech session cookie — but only after it authenticates.
+
+    A cookie that TL rejects is never saved (so a bad paste can't silently
+    disable tl_ratio). A cookie that logs in but whose page we can't fully
+    parse IS saved (it's valid; the markup is just unexpected).
+    """
+    cookie = (cookie or "").strip()
+    if not cookie:
+        raise ValueError("empty cookie — paste the raw Cookie header from a "
+                         "logged-in torrentleech.org tab")
+    probe = fetch_tl(cookie, username)
+    if probe.get("ok"):
+        save_cookie(cookie, username)
+        return {"saved": True, "validated": True,
+                "ratio": probe.get("ratio"), "uploaded": probe.get("uploaded"),
+                "downloaded": probe.get("downloaded"), "seedbonus": probe.get("seedbonus"),
+                "message": f"TorrentLeech cookie saved and working — ratio {probe.get('ratio')}."}
+    if probe.get("authenticated"):
+        save_cookie(cookie, username)
+        return {"saved": True, "validated": "partial", "reason": probe.get("reason"),
+                "message": "Cookie saved — you're logged in, but I couldn't read "
+                           "the ratio off the page yet."}
+    return {"saved": False, "validated": False, "reason": probe.get("reason"),
+            "message": "That cookie didn't authenticate with TorrentLeech, so I "
+                       "didn't save it. Copy a fresh Cookie header from a "
+                       "logged-in tab and try again."}
+
+
 class TorrentPlugin(BasePlugin):
     name = "torrent"
     tools = [
@@ -151,7 +183,30 @@ class TorrentPlugin(BasePlugin):
              "bonus, read from the TorrentLeech site itself. Use for 'what's my "
              "torrentleech ratio' / 'my TL ratio'.",
              {}, []),
+        spec("tl_set_cookie",
+             "Save/update the TorrentLeech login cookie so tl_ratio can read the "
+             "real account ratio. Use when the owner pastes a Cookie header (a "
+             "string like 'tluid=...; tlpass=...') or says the TL ratio stopped "
+             "working / the cookie expired. The cookie is validated against the "
+             "site before it is stored, and a rejected cookie is not saved.",
+             {"cookie": {"type": "string",
+                         "description": "the raw Cookie header from a logged-in "
+                                        "torrentleech.org browser tab"},
+              "username": {"type": "string",
+                           "description": "optional TL username, to target the profile page"}},
+             ["cookie"]),
     ]
+    gated = {"tl_set_cookie"}
+
+    def describe(self, tool: str, args: dict) -> str:
+        if tool == "tl_set_cookie":
+            raw = str(args.get("cookie", "")).strip()
+            tail = f"…{raw[-6:]}" if len(raw) > 6 else "(empty)"
+            return ("Store a new TorrentLeech session cookie "
+                    f"(ending {tail}, {len(raw)} chars); currently stored: "
+                    f"{cookie_fingerprint()}. It replaces the saved credential "
+                    "and is validated against torrentleech.org first.")
+        return f"{tool} {args}"
 
     def execute(self, tool: str, args: dict) -> object:
         if tool == "qbt_stats":
@@ -161,4 +216,6 @@ class TorrentPlugin(BasePlugin):
                                int(args.get("limit", 15)))
         if tool == "tl_ratio":
             return tl_ratio()
+        if tool == "tl_set_cookie":
+            return set_tl_cookie(str(args["cookie"]), str(args.get("username", "")))
         raise ValueError(f"unknown tool {tool}")

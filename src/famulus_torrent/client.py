@@ -11,6 +11,7 @@ and that means a logged-in session cookie — TL_COOKIE, the raw Cookie header
 you copy from a browser. It expires every so often; when it does, tl_ratio
 falls back to the client-derived TL ratio and says so.
 """
+import json
 import os
 import re
 
@@ -21,8 +22,14 @@ QBT_USERNAME = os.environ.get("QBT_USERNAME", "")
 QBT_PASSWORD = os.environ.get("QBT_PASSWORD", "")
 
 TL_BASE = os.environ.get("TL_BASE", "https://www.torrentleech.org").rstrip("/")
-TL_COOKIE = os.environ.get("TL_COOKIE", "")
+TL_COOKIE = os.environ.get("TL_COOKIE", "")  # env seed / fallback
 TL_USERNAME = os.environ.get("TL_USERNAME", "")  # only used to build the profile URL
+
+# The cookie the user pastes over WhatsApp is persisted here so it survives
+# restarts and image rebuilds. It lives in famulus's private DATA_DIR alongside
+# the other credentials — never in the shell sidecar.
+DATA_DIR = os.environ.get("DATA_DIR", "/data")
+COOKIE_FILE = os.environ.get("TL_COOKIE_FILE", os.path.join(DATA_DIR, "tl_cookie.json"))
 
 _client: httpx.Client | None = None
 
@@ -113,27 +120,58 @@ def is_torrentleech(t: dict) -> bool:
     return "torrentleech" in hints or host.endswith("tleechreload.org")
 
 
+# --- TorrentLeech cookie persistence ----------------------------------------
+
+def load_cookie() -> tuple[str, str]:
+    """(cookie, username). The runtime-set file wins; otherwise the env seed."""
+    try:
+        with open(COOKIE_FILE) as f:
+            d = json.load(f)
+        if d.get("cookie"):
+            return d["cookie"], (d.get("username") or TL_USERNAME)
+    except (OSError, ValueError):
+        pass
+    return TL_COOKIE, TL_USERNAME
+
+
+def save_cookie(cookie: str, username: str = "") -> None:
+    """Persist the cookie 0600 in DATA_DIR, written atomically."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = COOKIE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"cookie": cookie.strip(), "username": username.strip()}, f)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, COOKIE_FILE)
+
+
+def cookie_fingerprint() -> str:
+    """A safe-to-echo hint (last 6 chars) so a stored cookie is never surfaced."""
+    c, _ = load_cookie()
+    return f"…{c[-6:]}" if len(c) > 6 else ("(none)" if not c else "set")
+
+
 # --- TorrentLeech account ratio (site scrape) -------------------------------
 
-def tl_account() -> dict:
+def fetch_tl(cookie: str, username: str = "") -> dict:
     """Scrape uploaded / downloaded / ratio / seedbonus off the TL profile.
 
-    Returns {"ok": True, ...} on success, or {"ok": False, "reason": ...} if
-    there is no cookie or the session has expired (TL bounces logged-out
-    requests to /user/account/login).
+    Returns {"ok": True, ...} on success. On failure, "authenticated" tells the
+    caller whether the cookie was accepted (logged-in but the markup couldn't be
+    parsed) or rejected (no cookie / TL bounced us to /user/account/login).
     """
-    if not TL_COOKIE:
-        return {"ok": False, "reason": "no TL_COOKIE set"}
-    url = f"{TL_BASE}/profile/{TL_USERNAME}/index" if TL_USERNAME else f"{TL_BASE}/"
+    if not cookie:
+        return {"ok": False, "authenticated": False, "reason": "no cookie stored"}
+    url = f"{TL_BASE}/profile/{username}/index" if username else f"{TL_BASE}/"
     try:
         r = httpx.get(url, timeout=25, follow_redirects=True,
-                      headers={"Cookie": TL_COOKIE,
+                      headers={"Cookie": cookie,
                                "User-Agent": "Mozilla/5.0 (famulus)"})
     except Exception as e:
-        return {"ok": False, "reason": f"request failed: {e}"}
+        return {"ok": False, "authenticated": False, "reason": f"request failed: {e}"}
     body = r.text
     if "/user/account/login" in str(r.url) or "login" in str(r.url).rsplit("/", 1)[-1]:
-        return {"ok": False, "reason": "TL session expired — refresh TL_COOKIE"}
+        return {"ok": False, "authenticated": False,
+                "reason": "cookie rejected / session expired"}
 
     def grab(label: str) -> str | None:
         # e.g. "Ratio</span> ... 1.234" or "Ratio: 1.234" — lenient, label then
@@ -147,7 +185,15 @@ def tl_account() -> dict:
     down = grab("Download(?:ed)?")
     bonus = grab("Seed\\s*Bonus") or grab("TL\\s*Points")
     if not any([ratio, up, down]):
-        return {"ok": False, "reason": "could not parse TL profile markup",
+        # we're logged in (no login redirect) but the markup wasn't what we expect
+        return {"ok": False, "authenticated": True,
+                "reason": "logged in, but could not parse the stats off the page",
                 "snippet": re.sub(r"\s+", " ", body)[:400]}
-    return {"ok": True, "ratio": ratio, "uploaded": up, "downloaded": down,
-            "seedbonus": bonus, "source": url}
+    return {"ok": True, "authenticated": True, "ratio": ratio, "uploaded": up,
+            "downloaded": down, "seedbonus": bonus, "source": url}
+
+
+def tl_account() -> dict:
+    """Account stats using the currently stored cookie."""
+    cookie, username = load_cookie()
+    return fetch_tl(cookie, username)

@@ -97,3 +97,61 @@ def test_tl_ratio_falls_back_without_cookie(monkeypatch):
     assert r["source"].startswith("qBittorrent")
     assert r["reason_no_account_data"] == "no TL_COOKIE set"
     assert r["client_side_ratio"] == 2.0
+
+
+def _tmp_cookie(monkeypatch, tmp_path):
+    monkeypatch.setattr(client, "DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(client, "COOKIE_FILE", str(tmp_path / "tl_cookie.json"))
+
+
+def test_cookie_roundtrip_and_permissions(monkeypatch, tmp_path):
+    _tmp_cookie(monkeypatch, tmp_path)
+    monkeypatch.setattr(client, "TL_COOKIE", "envfallback")
+    client.save_cookie("tluid=abc; tlpass=xyz", "neo")
+    cookie, user = client.load_cookie()
+    assert cookie == "tluid=abc; tlpass=xyz"
+    assert user == "neo"
+    import os
+    assert oct(os.stat(client.COOKIE_FILE).st_mode)[-3:] == "600"
+
+
+def test_load_cookie_env_fallback_when_no_file(monkeypatch, tmp_path):
+    _tmp_cookie(monkeypatch, tmp_path)
+    monkeypatch.setattr(client, "TL_COOKIE", "envseed")
+    monkeypatch.setattr(client, "TL_USERNAME", "envuser")
+    cookie, user = client.load_cookie()
+    assert cookie == "envseed" and user == "envuser"
+
+
+def test_set_cookie_valid_saves_and_reports_ratio(monkeypatch, tmp_path):
+    _tmp_cookie(monkeypatch, tmp_path)
+    monkeypatch.setattr(ft, "fetch_tl", lambda c, u="": {
+        "ok": True, "authenticated": True, "ratio": "1.42",
+        "uploaded": "9 TiB", "downloaded": "6 TiB", "seedbonus": "1000"})
+    r = ft.set_tl_cookie("tluid=good", "neo")
+    assert r["saved"] is True and r["validated"] is True and r["ratio"] == "1.42"
+    assert (tmp_path / "tl_cookie.json").exists()
+
+
+def test_set_cookie_rejected_is_not_saved(monkeypatch, tmp_path):
+    _tmp_cookie(monkeypatch, tmp_path)
+    monkeypatch.setattr(ft, "fetch_tl", lambda c, u="": {
+        "ok": False, "authenticated": False, "reason": "cookie rejected / session expired"})
+    r = ft.set_tl_cookie("tluid=stale", "neo")
+    assert r["saved"] is False and r["validated"] is False
+    assert not (tmp_path / "tl_cookie.json").exists()   # a bad cookie must not overwrite a good one
+
+
+def test_set_cookie_authenticated_but_unparsed_is_saved(monkeypatch, tmp_path):
+    _tmp_cookie(monkeypatch, tmp_path)
+    monkeypatch.setattr(ft, "fetch_tl", lambda c, u="": {
+        "ok": False, "authenticated": True, "reason": "logged in, but could not parse"})
+    r = ft.set_tl_cookie("tluid=validbutweird")
+    assert r["saved"] is True and r["validated"] == "partial"
+    assert (tmp_path / "tl_cookie.json").exists()
+
+
+def test_set_cookie_empty_raises():
+    import pytest
+    with pytest.raises(ValueError):
+        ft.set_tl_cookie("   ")
