@@ -152,29 +152,28 @@ def cookie_fingerprint() -> str:
 
 # --- TorrentLeech account ratio (site scrape) -------------------------------
 
-def fetch_tl(cookie: str, username: str = "") -> dict:
-    """Scrape uploaded / downloaded / ratio / seedbonus off the TL profile.
+def _interpret_tl(body: str, final_url: str, source: str) -> dict:
+    """Classify a fetched TL page: authenticated? parseable stats?
 
-    Returns {"ok": True, ...} on success. On failure, "authenticated" tells the
-    caller whether the cookie was accepted (logged-in but the markup couldn't be
-    parsed) or rejected (no cookie / TL bounced us to /user/account/login).
+    Pure (no I/O) so the auth heuristic is unit-tested against synthetic HTML.
+
+    Detecting "logged in" is the subtle part: TL does NOT redirect a logged-out
+    request — it serves the homepage *with a login form* (HTTP 200). So the
+    signal is a logged-in marker (a /user/account/logout link, or the user's
+    stat bar) and the ABSENCE of a password field, not the absence of a
+    redirect.
     """
-    if not cookie:
-        return {"ok": False, "authenticated": False, "reason": "no cookie stored"}
-    url = f"{TL_BASE}/profile/{username}/index" if username else f"{TL_BASE}/"
-    try:
-        r = httpx.get(url, timeout=25, follow_redirects=True,
-                      headers={"Cookie": cookie,
-                               "User-Agent": "Mozilla/5.0 (famulus)"})
-    except Exception as e:
-        return {"ok": False, "authenticated": False, "reason": f"request failed: {e}"}
-    body = r.text
-    if "/user/account/login" in str(r.url) or "login" in str(r.url).rsplit("/", 1)[-1]:
+    low = body.lower()
+    if "/user/account/login" in final_url:
         return {"ok": False, "authenticated": False,
                 "reason": "cookie rejected / session expired"}
 
+    has_logout = "account/logout" in low
+    has_password_field = ('type="password"' in low or "type='password'" in low
+                          or 'name="password"' in low)
+
     def grab(label: str) -> str | None:
-        # e.g. "Ratio</span> ... 1.234" or "Ratio: 1.234" — lenient, label then
+        # e.g. "Ratio</span> ... 1.234" or "Ratio: 1.234" — lenient: label then
         # the next number/size on the page.
         m = re.search(label + r"\s*[:<][^0-9]{0,40}?([0-9][0-9.,]*\s*(?:[KMGTP]i?B)?)",
                       body, re.IGNORECASE | re.DOTALL)
@@ -184,13 +183,34 @@ def fetch_tl(cookie: str, username: str = "") -> dict:
     up = grab("Upload(?:ed)?")
     down = grab("Download(?:ed)?")
     bonus = grab("Seed\\s*Bonus") or grab("TL\\s*Points")
-    if not any([ratio, up, down]):
-        # we're logged in (no login redirect) but the markup wasn't what we expect
+    stats_found = any([ratio, up, down])
+
+    # authenticated iff a real logged-in marker is present; a page still showing
+    # the login form is logged-out no matter what else it contains.
+    authenticated = has_logout or (stats_found and not has_password_field)
+    if not authenticated:
+        return {"ok": False, "authenticated": False,
+                "reason": "cookie rejected / session expired (still seeing the login page)"}
+    if not stats_found:
         return {"ok": False, "authenticated": True,
                 "reason": "logged in, but could not parse the stats off the page",
                 "snippet": re.sub(r"\s+", " ", body)[:400]}
     return {"ok": True, "authenticated": True, "ratio": ratio, "uploaded": up,
-            "downloaded": down, "seedbonus": bonus, "source": url}
+            "downloaded": down, "seedbonus": bonus, "source": source}
+
+
+def fetch_tl(cookie: str, username: str = "") -> dict:
+    """Fetch the TL profile/home with a cookie and classify it (see _interpret_tl)."""
+    if not cookie:
+        return {"ok": False, "authenticated": False, "reason": "no cookie stored"}
+    url = f"{TL_BASE}/profile/{username}/index" if username else f"{TL_BASE}/"
+    try:
+        r = httpx.get(url, timeout=25, follow_redirects=True,
+                      headers={"Cookie": cookie,
+                               "User-Agent": "Mozilla/5.0 (famulus)"})
+    except Exception as e:
+        return {"ok": False, "authenticated": False, "reason": f"request failed: {e}"}
+    return _interpret_tl(r.text, str(r.url), url)
 
 
 def tl_account() -> dict:

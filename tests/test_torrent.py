@@ -155,3 +155,48 @@ def test_set_cookie_empty_raises():
     import pytest
     with pytest.raises(ValueError):
         ft.set_tl_cookie("   ")
+
+
+# --- the TL auth heuristic (the live bug: a login-form homepage is NOT auth) ---
+
+_LOGGED_OUT_HOME = """
+<html><body><form action="/user/account/login/">
+  <input name="username"><input type="password" name="password">
+  <button>Log in</button></form>
+  <div>Welcome to TorrentLeech</div></body></html>
+"""
+
+_LOGGED_IN_PROFILE = """
+<html><body><a href="/user/account/logout/">Logout</a>
+  <span>Ratio</span>: <span>1.234</span>
+  <span>Uploaded</span>: 12.5 TiB <span>Downloaded</span>: 4.0 TiB
+  <span>Seed Bonus</span>: 88,000</body></html>
+"""
+
+
+def test_interpret_login_form_home_is_not_authenticated():
+    r = client._interpret_tl(_LOGGED_OUT_HOME, "https://www.torrentleech.org/", "src")
+    assert r["ok"] is False and r["authenticated"] is False
+
+
+def test_interpret_redirect_to_login_is_not_authenticated():
+    r = client._interpret_tl("whatever", "https://www.torrentleech.org/user/account/login/", "src")
+    assert r["authenticated"] is False
+
+
+def test_interpret_logged_in_profile_parses_stats():
+    r = client._interpret_tl(_LOGGED_IN_PROFILE, "https://www.torrentleech.org/profile/neo/index", "src")
+    assert r["ok"] is True and r["authenticated"] is True
+    assert r["ratio"] == "1.234"
+    assert r["uploaded"].startswith("12.5")
+
+
+def test_set_cookie_rejects_when_only_login_form(monkeypatch, tmp_path):
+    """End-to-end guard for the live bug: a bad cookie that lands on the login
+    home must be rejected and not saved."""
+    _tmp_cookie(monkeypatch, tmp_path)
+    monkeypatch.setattr(client.httpx, "get", lambda *a, **k: type(
+        "R", (), {"text": _LOGGED_OUT_HOME, "url": "https://www.torrentleech.org/"})())
+    r = ft.set_tl_cookie("tluid=bogus")
+    assert r["saved"] is False
+    assert not (tmp_path / "tl_cookie.json").exists()
