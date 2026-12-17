@@ -24,7 +24,7 @@ def _fields(row, fields):
 
 
 def query(plugin, args):
-    if set(args) - {"service", "view", "id", "page", "filter", "search"}:
+    if set(args) - {"service", "view", "id", "page", "filter", "search", "season"}:
         raise ValueError("Unknown query argument")
     service, view = args.get("service"), args.get("view")
     if not isinstance(service, str) or service not in VIEWS \
@@ -43,8 +43,12 @@ def query(plugin, args):
             raise ValueError("id must be a torrent hash or positive media ID from a previous result")
     if view in {"torrent", "trackers", "peers"} and ident is None:
         raise ValueError("This view requires a torrent hash id")
-    if ident is not None and view not in {"torrent", "trackers", "peers", "media"}:
+    if ident is not None and view not in {"torrent", "trackers", "peers", "media", "history"}:
         raise ValueError("id is not supported for this view")
+    season = args.get("season")
+    if season is not None and (type(season) is not int or not 0 <= season <= 999
+                               or service != "sonarr" or view != "history" or ident is None):
+        raise ValueError("season requires Sonarr history with a series id (0–999)")
     filter_ = args.get("filter", "all")
     if not isinstance(filter_, str) or filter_ not in {
             "all", "downloading", "seeding", "stalled", "active", "inactive", "errored"}:
@@ -82,6 +86,12 @@ def query(plugin, args):
             params = {"page": page, "pageSize": 20, "sortKey": "id" if view == "queue" else "date",
                       "sortDirection": "descending"}
             server_paged = True
+        if view == "history" and ident:
+            path += "/series" if service == "sonarr" else "/movie"
+            params = {"seriesId" if service == "sonarr" else "movieId": ident}
+            if season is not None:
+                params["seasonNumber"] = season
+            server_paged = False
         fields = {
             "queue": ("id", "title", "status", "trackedDownloadStatus", "trackedDownloadState",
                       "size", "sizeleft", "downloadId", "movieId", "seriesId", "episodeId"),
@@ -114,6 +124,17 @@ def query(plugin, args):
     page_count = len(rows)
     rows = rows[:20]
     items = [_fields(row, fields) for row in rows]
+    if view == "history":
+        for row, item in zip(rows, items, strict=True):
+            item["details"] = _fields(row.get("data", {}), ("reason", "message", "indexer", "downloadClient"))
+    if view == "media":
+        for row, item in zip(rows, items, strict=True):
+            if "statistics" in row:
+                item["statistics"] = _fields(row["statistics"], ("episodeFileCount", "episodeCount", "totalEpisodeCount", "percentOfEpisodes"))
+            if "seasons" in row:
+                item["seasons"] = [{**_fields(s, ("seasonNumber", "monitored")),
+                    "statistics": _fields(s.get("statistics", {}), ("episodeFileCount", "episodeCount", "percentOfEpisodes"))}
+                    for s in row["seasons"][:50]]
     if view == "trackers":
         for row, item in zip(rows, items, strict=True):
             try:

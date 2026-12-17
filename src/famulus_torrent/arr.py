@@ -26,6 +26,9 @@ class ArrPlugin(BasePlugin):
                    "peers, trackers, settings, status, Sonarr, Radarr. "
                    "Can investigate individual torrents.")
     persona = (
+        "TV series and episodes ALWAYS use Sonarr; Radarr is movies only. For historical questions, "
+        "find the series with media search, then history with id and season. Distinguish confirmed "
+        "events from missing historical evidence; never invent why an older search failed. "
         "You may autonomously investigate read-only status: use arr_query for paginated torrents, "
         "a specific torrent hash, tracker/peer status, settings, media, history, profiles and disk. "
         "Follow IDs from results to diagnose; do not ask permission for these reads. "
@@ -49,13 +52,14 @@ class ArrPlugin(BasePlugin):
                   ["service"]),
              spec("arr_query", "Read-only investigation, no confirmation needed. qBittorrent views: "
                   "torrents (filter/page), torrent/trackers/peers (hash id), settings, version. "
-                  "Sonarr/Radarr: queue, history, media (optional numeric id), profiles, disk, version. "
+                  "Sonarr/Radarr: queue, history (optional media id; Sonarr season), media (optional numeric id), profiles, disk, version. "
                   "20 records/page; search filters current page for torrents/queue/history.",
                   {"service": {"type": "string", "enum": ["qbittorrent", "sonarr", "radarr"]},
                    "view": {"type": "string", "enum": ["torrents", "torrent", "trackers", "peers",
                             "settings", "version", "queue", "history", "media", "profiles", "disk"]},
                    "id": {"type": "string", "description": "Torrent hash or media ID from results"},
                    "page": {"type": "integer", "minimum": 1, "maximum": 1000},
+                   "season": {"type": "integer", "minimum": 0, "maximum": 999},
                    "filter": {"type": "string", "enum": ["all", "downloading", "seeding", "stalled",
                                                           "active", "inactive", "errored"]},
                    "search": {"type": "string", "maxLength": 100}}, ["service", "view"]),
@@ -160,16 +164,35 @@ class ArrPlugin(BasePlugin):
             raise ValueError("arr tools are owner-only")
 
     def _request(self, service, path, data=None):
-        url = self.urls[service]
+        url = (os.environ.get("OVERSEERR_URL", "").rstrip("/") if service == "overseerr"
+               else self.urls[service])
         parsed = urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username \
                 or parsed.password or parsed.query or parsed.fragment:
             raise ValueError(f"Configure a valid {service} URL")
         headers = {"Referer": url}
         if service != "qbittorrent":
-            if not self.keys[service]:
+            key = (os.environ.get("OVERSEERR_API_KEY", "") if service == "overseerr"
+                   else self.keys[service])
+            if not key and service in {"sonarr", "radarr"}:
+                entries = self._request("overseerr", f"/api/v1/settings/{service}")
+                if not isinstance(entries, list):
+                    raise ValueError("Invalid Seerr service configuration")
+                matches = []
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    scheme = "https" if entry.get("useSsl") else "http"
+                    candidate = (f'{scheme}://{entry.get("hostname")}:{entry.get("port")}'
+                                 + (entry.get("baseUrl") or "")).rstrip("/")
+                    if candidate == url and isinstance(entry.get("apiKey"), str) and entry["apiKey"]:
+                        matches.append(entry["apiKey"])
+                if len(matches) != 1:
+                    raise ValueError(f"No unique Seerr key matches the configured {service} URL")
+                key = matches[0]  # memory only; never expose the service settings response
+            if not key:
                 raise ValueError(f"Configure {service} API key")
-            headers["X-Api-Key"] = self.keys[service]
+            headers["X-Api-Key"] = key
         # Deployment-pinned LAN destinations; never follow credential-bearing redirects.
         try:
             with httpx.Client(base_url=url, headers=headers, timeout=10,

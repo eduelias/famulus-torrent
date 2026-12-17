@@ -12,7 +12,7 @@ from famulus_torrent.arr import ArrPlugin
 @pytest.fixture
 def api(monkeypatch):
     state = {"limit": 0, "mode": 0, "writes": [], "ignore_write": False, "body": None,
-             "status": 200, "reads": []}
+             "status": 200, "reads": [], "settings": []}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -29,6 +29,8 @@ def api(monkeypatch):
                 return
             path = self.path.split("?")[0]
             data = {
+                "/api/v1/settings/sonarr": state["settings"],
+                "/api/v1/settings/radarr": state["settings"],
                 "/api/v2/transfer/downloadLimit": state["limit"],
                 "/api/v2/transfer/speedLimitsMode": state["mode"],
                 "/api/v2/transfer/info": {"connection_status": "connected", "dl_info_speed": 0},
@@ -50,6 +52,9 @@ def api(monkeypatch):
                 "/api/v3/history": {"totalRecords": 21, "records": [
                     {"id": 1, "sourceTitle": "Example", "eventType": "downloadFailed",
                      "data": {"downloadUrl": "https://example/secret"}}]},
+                "/api/v3/history/series": [{"id": 7, "date": "2026-12-16T20:54:01Z",
+                    "eventType": "episodeFileDeleted", "sourceTitle": "New Girl S01E01",
+                    "data": {"reason": "Upgrade", "downloadUrl": "secret"}}],
                 "/api/v3/health": [{"type": "warning", "message": "Download client unavailable"}],
                 "/api/v3/queue": {"totalRecords": 1, "records": [{"id": 7, "title": "Example",
                     "status": "completed", "trackedDownloadStatus": "warning",
@@ -247,3 +252,40 @@ def test_query_requires_owner(api):
     with pytest.raises(ValueError, match="owner"):
         ArrPlugin().execute("arr_query", {"service": "qbittorrent", "view": "settings"})
     assert api["reads"] == []
+
+
+def test_reuses_seerr_key_only_for_matching_configured_service(api, monkeypatch):
+    import os
+    from urllib.parse import urlsplit
+    url = os.environ["SONARR_URL"]
+    monkeypatch.setenv("OVERSEERR_URL", url)
+    monkeypatch.setenv("OVERSEERR_API_KEY", "seerr-secret")
+    monkeypatch.delenv("SONARR_API_KEY")
+    parsed = urlsplit(url)
+    api["settings"] = [{"hostname": parsed.hostname, "port": parsed.port,
+                        "useSsl": False, "baseUrl": "", "isDefault": True, "apiKey": "arr-secret"}]
+    result = ArrPlugin().execute("arr_query", {"service": "sonarr", "view": "version"})
+    assert result["items"][0]["appName"] == "Sonarr"
+    assert "secret" not in json.dumps(result)
+    assert api["writes"] == []
+
+
+def test_seerr_cannot_redirect_arr_key_to_another_host(api, monkeypatch):
+    import os
+    monkeypatch.setenv("OVERSEERR_URL", os.environ["SONARR_URL"])
+    monkeypatch.setenv("OVERSEERR_API_KEY", "seerr-secret")
+    monkeypatch.delenv("SONARR_API_KEY")
+    api["settings"] = [{"hostname": "evil.example", "port": 8989,
+                        "useSsl": False, "apiKey": "arr-secret"}]
+    with pytest.raises(ValueError, match="matches"):
+        ArrPlugin().execute("arr_query", {"service": "sonarr", "view": "version"})
+    assert api["reads"] == ["/api/v1/settings/sonarr"]
+    assert api["writes"] == []
+
+
+def test_series_history_uses_real_series_endpoint_and_keeps_reason(api):
+    result = ArrPlugin().execute("arr_query", {"service": "sonarr", "view": "history",
+                                               "id": "37", "season": 1})
+    assert api["reads"] == ["/api/v3/history/series?seriesId=37&seasonNumber=1"]
+    assert result["items"][0]["details"] == {"reason": "Upgrade"}
+    assert "secret" not in json.dumps(result)

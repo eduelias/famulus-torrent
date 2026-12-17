@@ -78,6 +78,17 @@ RADARR_URL=<configured Radarr origin>
 RADARR_API_KEY=<injected through 1Password>
 ```
 
+Alternatively, with the existing `OVERSEERR_URL` and `OVERSEERR_API_KEY`, configure
+only `SONARR_URL`/`RADARR_URL`. Missing service keys are resolved in memory from
+Seerr's administrator settings, only for an exact matching configured URL. The
+model never receives those settings or keys; ambiguous/mismatched destinations
+fail closed. Explicit service keys take precedence. This avoids duplicating keys.
+
+For TV history use Sonarr, not Radarr: find the series with `media` + `search`,
+then `history` + `id` + optional `season`. This uses `/history/series` rather than
+the global history endpoint (which ignores `seriesId`). History includes selected
+failure/import reasons; media includes episode counts and seasonal completeness.
+
 `QBT_URL` and optional `QBT_USERNAME`/`QBT_PASSWORD` are shared with the torrent
 plugin. URLs are administrator configuration; tools cannot supply paths or URLs.
 Redirects are refused, response bodies are bounded to 512 KiB, and diagnostic
