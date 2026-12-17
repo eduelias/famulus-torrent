@@ -30,6 +30,12 @@ class ArrPlugin(BasePlugin):
         "are managed separately. Ask for the title when needed."
         " For a requested download cap, plan the change then call arr_apply_download_limit "
         "with the returned plan_id to ask the owner for YES. Never invent a plan ID."
+        " Your ONLY write capability is the normal download cap. You CANNOT resume, pause, "
+        "recheck, delete torrents, fix VPN settings or edit Sonarr/Radarr. Never offer to do "
+        "those actions; describe them as manual user actions if relevant. Do not infer VPN "
+        "topology, automatic stopping rules or missing pieces beyond tool evidence. Distinguish "
+        "each torrent's state: stalled is not paused. Keep diagnosis brief and avoid claiming "
+        "one root cause when different torrents have different states."
     )
     tools = [spec("arr_inspect", "Inspect health and the first 20 queue items for one service. "
                   "Use queue evidence to explain stalled downloads or failed imports.",
