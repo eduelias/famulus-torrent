@@ -60,6 +60,13 @@ class ArrPlugin(BasePlugin):
             raise ValueError("Invalid qBittorrent limit state")
         return limit, mode
 
+    def confirmation_for(self, tool, args, result):
+        if tool == "arr_plan_download_limit" and isinstance(result, dict) and "plan_id" in result:
+            self._owner()
+            self._plan(result["plan_id"])
+            return "arr_apply_download_limit", {"plan_id": result["plan_id"]}
+        return None
+
     def _plan(self, plan_id):
         if not isinstance(plan_id, str) or len(plan_id) > 64:
             raise ValueError("Invalid plan ID")
@@ -187,7 +194,16 @@ class ArrPlugin(BasePlugin):
             result["transfer"] = {k: info.get(k) for k in
                                   ("connection_status", "dl_info_speed", "up_info_speed")}
             result["download_limit_bytes"] = self._request(service, "/api/v2/transfer/downloadLimit")
+            result["download_limit_meaning"] = (
+                "Unlimited: 0 means NO download cap, not blocked downloads."
+                if result["download_limit_bytes"] == 0 else "Normal download cap in bytes/second.")
             result["alternate_speed_mode"] = self._request(service, "/api/v2/transfer/speedLimitsMode")
+            result["state_guide"] = {
+                "stoppedDL": "Manually stopped/paused; does not download until resumed.",
+                "stalledDL": "Waiting for available pieces/peers; zero connected seeds may explain it.",
+                "metaDL": "Waiting for torrent metadata; peer count does not prove metadata availability.",
+                "num_seeds": "Currently connected seeds, not proof no seeds exist anywhere.",
+                "speed": "Zero download speed alone does not identify a bandwidth cap or root cause."}
             result["downloads"] = [{k: _text(t[k]) if isinstance(t.get(k), str) else t.get(k)
                                     for k in ("name", "hash", "state", "progress", "dlspeed",
                                               "num_seeds", "num_leechs", "eta")} for t in rows[:20]]

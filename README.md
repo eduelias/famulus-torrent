@@ -25,7 +25,7 @@ These reporting tools are read-only. The existing `tl_set_cookie` tool stores
 the supplied TorrentLeech session cookie. The separate owner-only `arr` domain
 adds diagnostics and one confirmed setting change, described below.
 
-## Arr specialist (requires famulus 0.5.0 or newer for writes)
+## Arr specialist (requires famulus 0.5.1 or newer for automatic confirmation)
 
 The package also registers an `arr` plugin:
 
@@ -37,7 +37,8 @@ The package also registers an `arr` plugin:
 
 Example: “Why is my download stuck?” → inspect queue/import evidence.
 “Cap downloads at 10 MiB/s” → preview current → proposed value → owner YES →
-`verified` or `not_verified`, with previous value for manual rollback.
+`verified` or `not_verified`, with previous value for manual rollback. Planning
+automatically opens the core confirmation flow; prose asking for YES is not approval.
 
 No upload changes, torrent deletion, VPN changes or alternate-speed toggles.
 If alternate mode is active, planning/applying is refused. Restarting Famulus
@@ -64,7 +65,7 @@ Trust boundary: authenticated WhatsApp owner → validated named tool arguments 
 server-held plan → exact owner confirmation context → fresh state check → one
 API POST → GET read-back. No shell is involved. Action logs contain plan IDs and
 numeric before/target/observed values, never credentials. Run the tests against
-famulus main/0.5.0; the fake HTTP API exercises the real client without touching
+famulus main/0.5.1; the fake HTTP API exercises the real client without touching
 production settings.
 
 ## Configuration

@@ -77,6 +77,13 @@ def test_diagnosis_contains_queue_evidence_without_credentials(api):
     assert api["writes"] == []
 
 
+def test_zero_limit_is_explicitly_unlimited(api):
+    result = ArrPlugin().execute("arr_inspect", {"service": "qbittorrent"})
+    assert result["download_limit_bytes"] == 0
+    assert "Unlimited" in result["download_limit_meaning"]
+    assert "Waiting for available pieces" in result["state_guide"]["stalledDL"]
+
+
 def test_confirmed_plan_changes_only_download_cap_and_reads_back(api):
     plugin = ArrPlugin()
     plan = plugin.execute("arr_plan_download_limit", {"mib_per_second": 10})
