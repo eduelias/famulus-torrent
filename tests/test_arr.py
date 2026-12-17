@@ -12,13 +12,14 @@ from famulus_torrent.arr import ArrPlugin
 @pytest.fixture
 def api(monkeypatch):
     state = {"limit": 0, "mode": 0, "writes": [], "ignore_write": False, "body": None,
-             "status": 200}
+             "status": 200, "reads": []}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
         def do_GET(self):
+            state["reads"].append(self.path)
             if state["body"] is not None:
                 self.send_response(state["status"])
                 if state["status"] == 302:
@@ -32,7 +33,23 @@ def api(monkeypatch):
                 "/api/v2/transfer/speedLimitsMode": state["mode"],
                 "/api/v2/transfer/info": {"connection_status": "connected", "dl_info_speed": 0},
                 "/api/v2/torrents/info": [{"name": "Example", "state": "stalledDL",
-                                           "progress": 0.5, "hash": "a" * 40}],
+                                            "progress": 0.5, "hash": "a" * 40}],
+                "/api/v2/torrents/trackers": [{"url": "https://tracker.example/secret/announce?passkey=secret",
+                                              "status": 2, "num_seeds": 3,
+                                              "msg": "passkey=secret", "num_peers": 5}],
+                "/api/v2/app/preferences": {"dl_limit": 0, "up_limit": 42,
+                                            "web_ui_password": "secret", "proxy_password": "secret"},
+                "/api/v2/sync/torrentPeers": {"peers": {"192.0.2.1:1234": {
+                    "ip": "192.0.2.1", "client": "test", "progress": 0.5, "dl_speed": 100}}},
+                "/api/v3/series": [{"id": 1, "title": "Example", "monitored": True,
+                                    "qualityProfileId": 2, "apiKey": "secret"}],
+                "/api/v3/movie": [{"id": 2, "title": "Movie", "monitored": False}],
+                "/api/v3/qualityprofile": [{"id": 2, "name": "HD", "upgradeAllowed": True}],
+                "/api/v3/diskspace": [{"path": "/media", "freeSpace": 123, "totalSpace": 999}],
+                "/api/v3/system/status": {"appName": "Sonarr", "version": "4", "apiKey": "secret"},
+                "/api/v3/history": {"totalRecords": 21, "records": [
+                    {"id": 1, "sourceTitle": "Example", "eventType": "downloadFailed",
+                     "data": {"downloadUrl": "https://example/secret"}}]},
                 "/api/v3/health": [{"type": "warning", "message": "Download client unavailable"}],
                 "/api/v3/queue": {"totalRecords": 1, "records": [{"id": 7, "title": "Example",
                     "status": "completed", "trackedDownloadStatus": "warning",
@@ -171,3 +188,62 @@ def test_instructions_in_api_output_remain_data(api):
     with pytest.raises(ValueError):
         ArrPlugin().execute("arr_inspect", {"service": "sonarr"})
     assert api["writes"] == []
+
+
+def test_readonly_query_follows_torrent_id_without_exposing_tracker_passkeys(api):
+    plugin = ArrPlugin()
+    result = plugin.execute("arr_query", {"service": "qbittorrent", "view": "torrents", "page": 2})
+    assert result["items"][0]["hash"] == "a" * 40
+    assert "offset=20" in api["reads"][-1]
+    result = plugin.execute("arr_query", {"service": "qbittorrent", "view": "trackers",
+                                          "id": result["items"][0]["hash"]})
+    assert result["items"][0]["host"] == "tracker.example"
+    assert "secret" not in json.dumps(result)
+    assert api["writes"] == []
+
+
+def test_settings_and_peers_expose_only_diagnostic_fields(api):
+    plugin = ArrPlugin()
+    result = plugin.execute("arr_query", {"service": "qbittorrent", "view": "settings"})
+    assert result["items"] == [{"dl_limit": 0, "up_limit": 42}]
+    result = plugin.execute("arr_query", {"service": "qbittorrent", "view": "peers", "id": "a" * 40})
+    assert result["items"] == [{"client": "test", "progress": 0.5, "dl_speed": 100}]
+    assert "192.0.2.1" not in json.dumps(result)
+    assert api["writes"] == []
+
+
+@pytest.mark.parametrize("args", [
+    {"service": "qbittorrent", "view": "delete"},
+    {"service": "qbittorrent", "view": "/api/v2/app/shutdown"},
+    {"service": "qbittorrent", "view": "trackers", "id": "../shutdown"},
+    {"service": "qbittorrent", "view": "trackers"},
+    {"service": "qbittorrent", "view": "torrents", "page": True},
+    {"service": "qbittorrent", "view": "torrents", "page": 0},
+    {"service": "qbittorrent", "view": "torrents", "filter": "all&delete=true"},
+    {"service": "qbittorrent", "view": "settings", "url": "https://evil.example"},
+    {"service": "sonarr", "view": "media", "id": "1/../../config"},
+    {"service": "sonarr", "view": "media", "search": "x" * 101},
+])
+def test_invalid_queries_never_reach_the_api(api, args):
+    with pytest.raises(ValueError):
+        ArrPlugin().execute("arr_query", args)
+    assert api["reads"] == [] and api["writes"] == []
+
+
+@pytest.mark.parametrize("service,view", [("sonarr", "media"), ("radarr", "media"),
+                                        ("sonarr", "profiles"), ("radarr", "disk"),
+                                        ("sonarr", "version"), ("radarr", "history")])
+def test_arr_named_views_return_filtered_records(api, service, view):
+    result = ArrPlugin().execute("arr_query", {"service": service, "view": view})
+    assert result["items"]
+    assert "secret" not in json.dumps(result)
+    assert api["writes"] == []
+    if view == "history":
+        assert result["next_page"] == 2
+
+
+def test_query_requires_owner(api):
+    context.set_current_user("31600000002")
+    with pytest.raises(ValueError, match="owner"):
+        ArrPlugin().execute("arr_query", {"service": "qbittorrent", "view": "settings"})
+    assert api["reads"] == []

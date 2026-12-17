@@ -1,0 +1,139 @@
+"""Fixed read-only API views. Model arguments never become API paths or credentials."""
+import json
+import re
+from datetime import UTC, datetime
+from urllib.parse import urlencode, urlsplit
+
+from . import arr
+
+TORRENT_FIELDS = ("hash", "name", "state", "progress", "dlspeed", "upspeed", "num_seeds",
+                  "num_leechs", "availability", "eta", "category", "ratio", "size")
+VIEWS = {
+    "qbittorrent": {"torrents", "torrent", "trackers", "peers", "settings", "version"},
+    "sonarr": {"queue", "history", "media", "profiles", "disk", "version"},
+    "radarr": {"queue", "history", "media", "profiles", "disk", "version"},
+}
+
+
+def _fields(row, fields):
+    if not isinstance(row, dict):
+        raise TypeError("Malformed API record")
+    return {k: arr._text(row[k]) if isinstance(row[k], str) else row[k]
+            for k in fields if k in row and (row[k] is None or type(row[k]) in
+                                            (str, int, float, bool))}
+
+
+def query(plugin, args):
+    if set(args) - {"service", "view", "id", "page", "filter", "search"}:
+        raise ValueError("Unknown query argument")
+    service, view = args.get("service"), args.get("view")
+    if not isinstance(service, str) or service not in VIEWS \
+            or not isinstance(view, str) or view not in VIEWS[service]:
+        raise ValueError("Unsupported service/view; use a named read-only view")
+    page = args.get("page", 1)
+    if type(page) is not int or not 1 <= page <= 1000:
+        raise ValueError("page must be an integer from 1 to 1000")
+    search = args.get("search", "")
+    if not isinstance(search, str) or len(search) > 100:
+        raise ValueError("search must be at most 100 characters")
+    ident = args.get("id")
+    if ident is not None:
+        pattern = r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})" if service == "qbittorrent" else r"[1-9][0-9]{0,9}"
+        if not isinstance(ident, str) or not re.fullmatch(pattern, ident):
+            raise ValueError("id must be a torrent hash or positive media ID from a previous result")
+    if view in {"torrent", "trackers", "peers"} and ident is None:
+        raise ValueError("This view requires a torrent hash id")
+    if ident is not None and view not in {"torrent", "trackers", "peers", "media"}:
+        raise ValueError("id is not supported for this view")
+    filter_ = args.get("filter", "all")
+    if not isinstance(filter_, str) or filter_ not in {
+            "all", "downloading", "seeding", "stalled", "active", "inactive", "errored"}:
+        raise ValueError("Unsupported torrent filter")
+    if "filter" in args and view != "torrents":
+        raise ValueError("filter is only supported for torrents")
+    params = {}
+    server_paged = False
+    if service == "qbittorrent":
+        if view == "torrents":
+            path = "/api/v2/torrents/info"
+            params = {"filter": filter_, "limit": 20, "offset": (page - 1) * 20,
+                      "sort": "name"}
+            fields, server_paged = TORRENT_FIELDS, True
+        elif view == "torrent":
+            path, params, fields = "/api/v2/torrents/info", {"hashes": ident}, TORRENT_FIELDS
+        elif view in {"trackers", "peers"}:
+            path = "/api/v2/torrents/trackers" if view == "trackers" else "/api/v2/sync/torrentPeers"
+            params, fields = {"hash": ident}, ("status", "num_peers", "num_seeds", "num_leeches")
+        elif view == "settings":
+            path = "/api/v2/app/preferences"
+            fields = ("dl_limit", "up_limit", "alt_dl_limit", "alt_up_limit", "max_connec",
+                      "max_connec_per_torrent", "max_active_downloads", "max_active_uploads",
+                      "max_active_torrents", "queueing_enabled", "dht", "pex", "lsd",
+                      "listen_port", "random_port", "upnp", "scheduler_enabled")
+        else:
+            path, fields = "/api/v2/app/buildInfo", ("qt", "libtorrent", "boost", "openssl", "bitness")
+    else:
+        endpoints = {"queue": "queue", "history": "history", "media": "series" if service == "sonarr" else "movie",
+                     "profiles": "qualityprofile", "disk": "diskspace", "version": "system/status"}
+        path = "/api/v3/" + endpoints[view]
+        if view == "media" and ident:
+            path += "/" + ident
+        if view in {"queue", "history"}:
+            params = {"page": page, "pageSize": 20, "sortKey": "id" if view == "queue" else "date",
+                      "sortDirection": "descending"}
+            server_paged = True
+        fields = {
+            "queue": ("id", "title", "status", "trackedDownloadStatus", "trackedDownloadState",
+                      "size", "sizeleft", "downloadId", "movieId", "seriesId", "episodeId"),
+            "history": ("id", "date", "eventType", "sourceTitle", "movieId", "seriesId", "episodeId", "downloadId"),
+            "media": ("id", "title", "year", "status", "monitored", "qualityProfileId", "hasFile", "runtime"),
+            "profiles": ("id", "name", "upgradeAllowed", "cutoff", "minFormatScore", "cutoffFormatScore"),
+            "disk": ("path", "freeSpace", "totalSpace"),
+            "version": ("appName", "version", "osName", "osVersion", "isDocker", "startTime"),
+        }[view]
+    raw = plugin._request(service, path + ("?" + urlencode(params) if params else ""))
+    total = None
+    if view == "peers":
+        if not isinstance(raw, dict) or not isinstance(raw.get("peers"), dict):
+            raise ValueError("Malformed peer data")
+        # No peer IPs, tracker passkeys or arbitrary status messages in model context.
+        rows = list(raw["peers"].values())
+        fields = ("client", "connection", "progress", "dl_speed", "up_speed", "flags")
+    elif service != "qbittorrent" and server_paged:
+        if not isinstance(raw, dict) or not isinstance(raw.get("records"), list) \
+                or type(raw.get("totalRecords")) is not int:
+            raise ValueError("Malformed paginated data")
+        rows, total = raw["records"], raw["totalRecords"]
+    else:
+        rows = raw if isinstance(raw, list) else [raw]
+    if not server_paged:
+        if search:
+            rows = [r for r in rows if search.casefold() in str(r.get("title", r.get("name", ""))).casefold()]
+        total = len(rows)
+        rows = rows[(page - 1) * 20:page * 20]
+    page_count = len(rows)
+    rows = rows[:20]
+    items = [_fields(row, fields) for row in rows]
+    if view == "trackers":
+        for row, item in zip(rows, items, strict=True):
+            try:
+                item["host"] = urlsplit(row.get("url", "")).hostname or "DHT/PeX/local"
+            except ValueError:
+                item["host"] = "invalid tracker URL"
+    if search and server_paged:
+        items = [r for r in items if search.casefold() in str(r.get("title", r.get("name", r.get("sourceTitle", "")))).casefold()]
+    result = {"service": service, "view": view, "page": page, "items": items,
+              "observed_at": datetime.now(UTC).isoformat(), "total": total,
+              "next_page": page + 1 if (page_count == 20 if total is None else page * 20 < total) else None}
+    if view == "settings":
+        result["limit_units"] = "Bytes/second; 0 means unlimited, not blocked. Alternate limits apply only in alternate mode."
+    if view == "trackers":
+        result["status_guide"] = "0=disabled, 1=not contacted, 2=working, 3=updating, 4=not working. Host only; credentials/messages omitted."
+    if view == "peers":
+        result["scope"] = "Currently connected peers only; IP addresses omitted."
+    if search and server_paged:
+        result["search_scope"] = "Current page only; follow next_page to continue searching."
+    while items and len(json.dumps(result)) > 9500:
+        items.pop()
+        result["truncated"] = True
+    return result

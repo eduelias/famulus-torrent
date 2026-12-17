@@ -32,6 +32,7 @@ The package also registers an `arr` plugin:
 | Tool | Behavior |
 |---|---|
 | `arr_inspect(service)` | Sonarr/Radarr health and first 20 queue entries, or qBittorrent downloading torrents, connection and cap state |
+| `arr_query(service, view, ...)` | Autonomous read-only investigation with paging, title filtering and IDs; no confirmation |
 | `arr_plan_download_limit(mib_per_second)` | Read current state and store one 5-minute proposal; integer 1–100 MiB/s |
 | `arr_apply_download_limit(plan_id)` | Owner YES required; recheck prior state, consume the plan, apply the normal download cap once and read it back |
 
@@ -45,6 +46,28 @@ If alternate mode is active, planning/applying is refused. Restarting Famulus
 loses proposals. A timeout never automatically retries the write: read-back
 determines the outcome. Restoring a previous unlimited cap is a manual WebUI action.
 These diagnostics cover the first queue page, not the complete media library.
+
+### Room to investigate
+
+The specialist may make several targeted read-only queries and follow IDs from
+results without asking permission. It still operates within the normal six-round
+agent budget. Views are fixed API GETs, not arbitrary URLs or commands:
+
+- **qBittorrent:** `torrents` (all/downloading/seeding/stalled/active/inactive/errored),
+  `torrent`, `trackers`, `peers`, `settings`, `version`.
+- **Sonarr/Radarr:** `queue`, `history`, `media`, `profiles`, `disk`, `version`.
+
+`id` selects a torrent hash for torrent/trackers/peers or a numeric media ID.
+`page` returns 20 records at a time with `next_page`; `search` filters the current
+page for torrents/queue/history and the bounded fetched collection for media.
+Large unpaginated API responses fail explicitly at 512 KiB rather than silently
+returning incomplete results. Views expose selected diagnostic fields only:
+tracker passkeys/URLs, peer IPs, passwords and raw service configuration are omitted.
+
+Examples:
+- “Investigate why NCIS is stuck. Check connected peers and trackers.”
+- “What are my current qBittorrent limits and queue settings?”
+- “Check Sonarr's recent download history and disk space.” (requires its API key)
 
 Additional deployment configuration:
 
