@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "famulus-torrent"
-version = "0.1.0"
+version = "0.2.0"
 description = "qBittorrent + TorrentLeech plugin for famulus: seeding stats and account ratio."
 readme = "README.md"
 license = "Apache-2.0"
@@ -17,6 +17,7 @@ Homepage = "https://github.com/eduelias/famulus-torrent"
 
 [project.entry-points."famulus.plugins"]
 torrent = "famulus_torrent:TorrentPlugin"
+arr = "famulus_torrent.arr:ArrPlugin"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/famulus_torrent"]

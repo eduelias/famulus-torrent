@@ -1,7 +1,7 @@
 # famulus-torrent
 
 Lets the assistant answer *"what's my TorrentLeech ratio?"*, *"what am I
-seeding to TL right now?"* and *"how's my seedbox doing?"* — read-only, over
+seeding to TL right now?"* and *"how's my seedbox doing?"* over
 WhatsApp.
 
 Two data sources, because they answer different questions:
@@ -21,8 +21,51 @@ Two data sources, because they answer different questions:
 | `qbt_seeding` | active seeding torrents (TL-only by default), sorted by upload speed, + a client-side aggregate ratio | none, if whitelisted |
 | `tl_ratio` | your real **account** ratio, uploaded, downloaded, seed bonus | `TL_COOKIE` |
 
-Everything is read-only — it never adds, pauses or removes a torrent — so
-nothing is gated.
+These reporting tools are read-only. The existing `tl_set_cookie` tool stores
+the supplied TorrentLeech session cookie. The separate owner-only `arr` domain
+adds diagnostics and one confirmed setting change, described below.
+
+## Arr specialist (requires famulus 0.5.0 or newer for writes)
+
+The package also registers an `arr` plugin:
+
+| Tool | Behavior |
+|---|---|
+| `arr_inspect(service)` | Sonarr/Radarr health and first 20 queue entries, or qBittorrent downloading torrents, connection and cap state |
+| `arr_plan_download_limit(mib_per_second)` | Read current state and store one 5-minute proposal; integer 1–100 MiB/s |
+| `arr_apply_download_limit(plan_id)` | Owner YES required; recheck prior state, consume the plan, apply the normal download cap once and read it back |
+
+Example: “Why is my download stuck?” → inspect queue/import evidence.
+“Cap downloads at 10 MiB/s” → preview current → proposed value → owner YES →
+`verified` or `not_verified`, with previous value for manual rollback.
+
+No upload changes, torrent deletion, VPN changes or alternate-speed toggles.
+If alternate mode is active, planning/applying is refused. Restarting Famulus
+loses proposals. A timeout never automatically retries the write: read-back
+determines the outcome. Restoring a previous unlimited cap is a manual WebUI action.
+These diagnostics cover the first queue page, not the complete media library.
+
+Additional deployment configuration:
+
+```text
+SONARR_URL=<configured Sonarr origin>
+SONARR_API_KEY=<injected through 1Password>
+RADARR_URL=<configured Radarr origin>
+RADARR_API_KEY=<injected through 1Password>
+```
+
+`QBT_URL` and optional `QBT_USERNAME`/`QBT_PASSWORD` are shared with the torrent
+plugin. URLs are administrator configuration; tools cannot supply paths or URLs.
+Redirects are refused, response bodies are bounded to 512 KiB, and diagnostic
+results are kept below Famulus's tool-output limit. Use HTTPS for authenticated
+services; HTTP is supported for existing trusted-LAN deployments.
+
+Trust boundary: authenticated WhatsApp owner → validated named tool arguments →
+server-held plan → exact owner confirmation context → fresh state check → one
+API POST → GET read-back. No shell is involved. Action logs contain plan IDs and
+numeric before/target/observed values, never credentials. Run the tests against
+famulus main/0.5.0; the fake HTTP API exercises the real client without touching
+production settings.
 
 ## Configuration
 
