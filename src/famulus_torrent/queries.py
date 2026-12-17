@@ -125,6 +125,12 @@ def query(plugin, args):
     result = {"service": service, "view": view, "page": page, "items": items,
               "observed_at": datetime.now(UTC).isoformat(), "total": total,
               "next_page": page + 1 if (page_count == 20 if total is None else page * 20 < total) else None}
+    if view in {"torrents", "torrent", "peers", "trackers"}:
+        result["evidence_limits"] = (
+            "Snapshot only: zero seeds means none currently observed, not permanently dead. "
+            "Connected peers exclude this client. Availability below 1 suggests missing pieces "
+            "among currently available peers, not proof they are unavailable everywhere. "
+            "A seed can return later; do not promise a restart or declare it can never finish.")
     if view == "settings":
         result["limit_units"] = "Bytes/second; 0 means unlimited, not blocked. Alternate limits apply only in alternate mode."
     if view == "trackers":

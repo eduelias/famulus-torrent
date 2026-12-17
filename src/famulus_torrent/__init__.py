@@ -178,8 +178,9 @@ def set_tl_cookie(cookie: str, username: str = "") -> dict:
 
 class TorrentPlugin(BasePlugin):
     name = "torrent"
-    router_hint = ("TorrentLeech ratio, seeding totals and account cookie; "
-                   "for stalled downloads, tracker/peer investigation or settings choose arr")
+    router_hint = ("ONLY TorrentLeech ACCOUNT ratio and SEEDING reports. "
+                   "CANNOT inspect downloads, trackers or peers. "
+                   "For those ALWAYS choose arr instead.")
     tools = [
         spec("qbt_stats",
              "Overall qBittorrent status: all-time ratio, uploaded/downloaded "

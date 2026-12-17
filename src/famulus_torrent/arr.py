@@ -22,7 +22,9 @@ def _text(value):
 
 class ArrPlugin(BasePlugin):
     name = "arr"
-    router_hint = "Sonarr Radarr stuck downloads import errors arr stack qBittorrent download cap"
+    router_hint = ("PRIMARY for ANY qBittorrent or torrent DOWNLOAD diagnosis: stuck, stalled, "
+                   "peers, trackers, settings, status, Sonarr, Radarr. "
+                   "Can investigate individual torrents.")
     persona = (
         "You may autonomously investigate read-only status: use arr_query for paginated torrents, "
         "a specific torrent hash, tracker/peer status, settings, media, history, profiles and disk. "
