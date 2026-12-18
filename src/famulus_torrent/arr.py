@@ -53,7 +53,7 @@ class ArrPlugin(BasePlugin):
              spec("arr_query", "Read-only investigation, no confirmation needed. qBittorrent views: "
                   "torrents (filter/page), torrent/trackers/peers (hash id), settings, version. "
                   "Sonarr/Radarr: queue, history (optional media id; Sonarr season), media (optional numeric id), profiles, disk, version. "
-                  "20 records/page; search covers the whole queue, but only the current page of torrents/history.",
+                  "20 records/page; search covers the whole queue and finds history by title; for torrents it filters the current page only.",
                   {"service": {"type": "string", "enum": ["qbittorrent", "sonarr", "radarr"]},
                    "view": {"type": "string", "enum": ["torrents", "torrent", "trackers", "peers",
                             "settings", "version", "queue", "history", "media", "profiles", "disk"]},

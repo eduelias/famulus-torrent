@@ -314,3 +314,18 @@ def test_queue_search_finds_a_download_beyond_the_first_page(api):
     assert result["total"] == 1 and result["next_page"] is None
     assert "Current page only" not in json.dumps(result)
     assert api["writes"] == []
+
+
+def test_history_search_by_title_reads_that_series_history(api):
+    """Searching history by title used to filter one page of 7,000+ rows and find nothing."""
+    result = ArrPlugin().execute("arr_query", {"service": "sonarr", "view": "history",
+                                               "search": "exam"})
+    assert any("/api/v3/history/series?seriesId=1" in r for r in api["reads"])
+    assert result["items"][0]["eventType"] == "episodeFileDeleted"
+    assert "Current page only" not in json.dumps(result)
+
+
+def test_history_search_for_an_unknown_title_says_so(api):
+    with pytest.raises(ValueError, match="No sonarr title matches"):
+        ArrPlugin().execute("arr_query", {"service": "sonarr", "view": "history",
+                                          "search": "growing up fisher"})

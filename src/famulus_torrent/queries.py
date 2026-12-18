@@ -80,6 +80,16 @@ def query(plugin, args):
         endpoints = {"queue": "queue", "history": "history", "media": "series" if service == "sonarr" else "movie",
                      "profiles": "qualityprofile", "disk": "diskspace", "version": "system/status"}
         path = "/api/v3/" + endpoints[view]
+        if view == "history" and search and ident is None:
+            # one page of all history never holds an older title: resolve the title, read its history
+            media = plugin._request(service, "/api/v3/" + endpoints["media"])
+            found = [m for m in media if search.casefold() in str(m.get("title", "")).casefold()]
+            if len(found) != 1:
+                raise ValueError(
+                    f"No {service} title matches {search!r}; it is not in the library." if not found
+                    else "Several titles match; repeat with id: " + ", ".join(
+                        f'{arr._text(m["title"])} (id {m["id"]})' for m in found[:5]))
+            ident, search = str(found[0]["id"]), ""
         if view == "media" and ident:
             path += "/" + ident
         if view in {"queue", "history"}:
