@@ -101,7 +101,20 @@ def query(plugin, args):
             "disk": ("path", "freeSpace", "totalSpace"),
             "version": ("appName", "version", "osName", "osVersion", "isDocker", "startTime"),
         }[view]
-    raw = plugin._request(service, path + ("?" + urlencode(params) if params else ""))
+    if view == "queue" and search:
+        # a title on a later page was reported as "not queued": search the whole queue
+        # shortcut: stops after 50 pages (1000 rows); raise it if a queue ever gets that long
+        seen = {}
+        for n in range(1, 51):
+            pages = plugin._request(service, path + "?" + urlencode({**params, "page": n}))
+            for row in pages["records"]:
+                # a season pack is one queue row per episode; one row per download is enough
+                seen.setdefault(row.get("downloadId") or row["id"], row)
+            if n * 20 >= pages["totalRecords"]:
+                break
+        raw, server_paged = list(seen.values()), False
+    else:
+        raw = plugin._request(service, path + ("?" + urlencode(params) if params else ""))
     total = None
     if view == "peers":
         if not isinstance(raw, dict) or not isinstance(raw.get("peers"), dict):

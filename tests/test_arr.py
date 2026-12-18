@@ -28,6 +28,15 @@ def api(monkeypatch):
                 self.wfile.write(state["body"])
                 return
             path = self.path.split("?")[0]
+            if path == "/api/v3/queue" and state.get("queue") is not None:
+                from urllib.parse import parse_qs, urlsplit
+                page = int(parse_qs(urlsplit(self.path).query)["page"][0])
+                body = {"totalRecords": len(state["queue"]),
+                        "records": state["queue"][(page - 1) * 20:page * 20]}
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+                return
             data = {
                 "/api/v1/settings/sonarr": state["settings"],
                 "/api/v1/settings/radarr": state["settings"],
@@ -289,3 +298,19 @@ def test_series_history_uses_real_series_endpoint_and_keeps_reason(api):
     assert api["reads"] == ["/api/v3/history/series?seriesId=37&seasonNumber=1"]
     assert result["items"][0]["details"] == {"reason": "Upgrade"}
     assert "secret" not in json.dumps(result)
+
+
+def test_queue_search_finds_a_download_beyond_the_first_page(api):
+    """A season pack on a later queue page was reported as 'not in the queue'."""
+    api["queue"] = ([{"id": 200 - i, "title": f"Other Show S01E{i:02}", "status": "queued",
+                      "downloadId": f"OTHER{i}"} for i in range(45)]
+                    + [{"id": 100 - i, "title": "Growing Up Fisher S01 1080p", "seriesId": 47,
+                        "status": "downloading", "downloadId": "FISHER"} for i in range(13)])
+    result = ArrPlugin().execute("arr_query", {"service": "sonarr", "view": "queue",
+                                               "search": "growing up fisher"})
+    # one row per download, not one per episode of the pack
+    assert [(i["title"], i["status"]) for i in result["items"]] == [
+        ("Growing Up Fisher S01 1080p", "downloading")]
+    assert result["total"] == 1 and result["next_page"] is None
+    assert "Current page only" not in json.dumps(result)
+    assert api["writes"] == []
